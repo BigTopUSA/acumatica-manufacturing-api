@@ -29,8 +29,9 @@ Known triage paths when this fires:
     (see README, Authentication section), then redeploy.
   - succeeded_at frozen, no new failed_at -> Fivetran scheduler stalled:
     PATCH paused:true then paused:false + re-save sync_frequency.
-  - This script errors with AuthFailed -> the Fivetran API key rotated;
-    update .fivetran_key.
+  - "Fivetran API check failed: HTTP Error 401" on both connectors -> the
+    Fivetran API key rotated or was revoked; update .fivetran_key. Rule 6
+    still runs during an API outage, so token-age warnings keep firing.
 """
 import base64
 import ctypes
@@ -153,14 +154,16 @@ def main() -> int:
     key = api_key()
     problems, summaries = [], []
     for name, cid in CONNECTORS.items():
+        # Rule 6 is local (reads configuration.json), so run it before the API
+        # call. A Fivetran outage or dead API key must not hide the 60-day wall.
+        chain_problems, chain_summary = check_chain_age(name, CONFIG_PATHS[name])
+        problems.extend(chain_problems)
         try:
             d = fetch(cid, key)
         except Exception as e:  # noqa: BLE001 - any fetch failure is itself an alert
             problems.append(f"{name}: Fivetran API check failed: {e}")
             continue
         problems.extend(check(name, d))
-        chain_problems, chain_summary = check_chain_age(name, CONFIG_PATHS[name])
-        problems.extend(chain_problems)
         summaries.append(f"{name} ok (succeeded {d.get('succeeded_at')}; {chain_summary})")
 
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ")
